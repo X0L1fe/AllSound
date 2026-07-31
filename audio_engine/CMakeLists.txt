@@ -3,13 +3,6 @@ project(AudioEngine CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 
-include(FetchContent)
-FetchContent_Declare(json
-    GIT_REPOSITORY  https://github.com/nlohmann/json.git
-    GIT_TAG         v3.11.3   # последняя стабильная версия
-)
-FetchContent_MakeAvailable(json)
-
 file(GLOB_RECURSE DSP_SOURCES dsp/*.cpp)
 file(GLOB_RECURSE DECODER_SOURCES decoder/*.cpp)
 file(GLOB_RECURSE CORE_SOURCES core/*.cpp)
@@ -19,6 +12,9 @@ file(GLOB_RECURSE CORE_SOURCES core/*.cpp)
 set(FFMPEG_DIR "D:/ffmpeg")
 
 include_directories(${FFMPEG_DIR}/include)
+
+include_directories(third_party/json)
+
 link_directories(${FFMPEG_DIR}/lib)
 
 # === библиотека ===
@@ -40,7 +36,6 @@ target_link_libraries(audio_engine PUBLIC
     avcodec
     avutil
     swresample
-    nlohmann_json::nlohmann_json
 )
 
 # === тест ===
