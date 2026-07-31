@@ -24,11 +24,6 @@ audio_engine/
 │   │   ├── bpm.cpp
 │   │   ├── bpm.h
 │   │
-│   ├── structure/         # новый модуль для тактовой структуры
-│   │   ├── downbeat.cpp
-│   │   ├── downbeat.h
-│   │   └── phrase.cpp      # (опционально, фразовая детекция)
-│
 ├── decoder/
 │   ├── audio_decoder.cpp
 │   ├── audio_decoder.h

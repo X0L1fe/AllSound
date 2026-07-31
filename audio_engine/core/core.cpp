@@ -3,71 +3,90 @@
 #include "../decoder/audio_decoder.h"
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT
+#endif
+
 using json = nlohmann::json;
 using namespace std;
 
 extern "C" {
 
-float get_bpm(const char* file_path) {
-    cout << "[AudioEngine] BPM: " << file_path << "\n";
+// --- RESAMPLE TO FIXED SIZE ---
+vector<float> resample_fixed(const vector<float>& v, int target_size) {
+    vector<float> out(target_size);
 
-    AudioBuffer buffer = AudioDecoder::decode(file_path);
-    AudioFeatures features = FeatureExtractor::extract(buffer);
+    if (v.empty()) return out;
 
-    return features.bpm;
-}
+    float scale = (float)(v.size() - 1) / (target_size - 1);
 
-float get_energy(const char* file_path) {
-    cout << "[AudioEngine] Energy: " << file_path << "\n";
+    for (int i = 0; i < target_size; i++) {
+        float pos = i * scale;
+        int left = (int)pos;
+        int right = min(left + 1, (int)v.size() - 1);
+        float frac = pos - left;
 
-    AudioBuffer buffer = AudioDecoder::decode(file_path);
-    AudioFeatures features = FeatureExtractor::extract(buffer);
-
-    return features.energy;
-}
-
-int get_period(const char* file_path) {
-    AudioBuffer buffer = AudioDecoder::decode(file_path);
-    AudioFeatures features = FeatureExtractor::extract(buffer);
-
-    return features.period;
-}
-
-int get_beats(const char* file_path, float* out_beats, int max_beats) {
-    AudioBuffer buffer = AudioDecoder::decode(file_path);
-    AudioFeatures features = FeatureExtractor::extract(buffer);
-
-    int count = features.beats.size();
-    if (count > max_beats) count = max_beats;
-
-    for (int i = 0; i < count; i++) {
-        out_beats[i] = features.beats[i];
+        out[i] = v[left] * (1 - frac) + v[right] * frac;
     }
 
-    return count;
+    return out;
 }
 
-// **Новый API**: get_features в JSON
+// --- QUANTIZE FLOAT → UINT8 ---
+vector<uint8_t> quantize(const vector<float>& v) {
+    vector<uint8_t> out;
+    out.reserve(v.size());
+
+    for (float x : v) {
+        float clamped = max(0.0f, min(1.0f, x));
+        out.push_back((uint8_t)(clamped * 255.0f));
+    }
+
+    return out;
+}
+
+// get_features в JSON (все данные DSP )
 // out_json_buffer - указатель на буфер для JSON, max_len - размер буфера
 // Возвращает фактическую длину JSON (или -1 при ошибке)
-int get_features(const char* file_path, char* out_json_buffer, int max_len) {
+EXPORT int get_features(const char* file_path, char* out_json_buffer, int max_len) {
+    printf("get_features: decoding %s\n", file_path);
     AudioBuffer buffer = AudioDecoder::decode(file_path);
+    printf("Decoded %zu samples, sampleRate=%d\n", buffer.samples.size(), buffer.sampleRate);
+
+    printf("Extracting features...\n");
     AudioFeatures f = FeatureExtractor::extract(buffer);
 
-    // Составляем JSON
+    printf("Extraction done. bpm=%f, energy=%f, period=%d\n", f.bpm, f.energy, f.period);
+
+    // JSON
+    printf("Creating JSON...\n");
     json J;
     J["bpm"] = f.bpm;
     J["energy"] = f.energy;
     J["period"] = f.period;
     J["beats"] = f.beats;
+
+
+    // --- ML FEATURES ---
+    auto onset_resampled = resample_fixed(f.onset, 512);
+    auto onset_q = quantize(onset_resampled);
+
+    J["onset"] = onset_q;
+
+    // пустые
     J["downbeats"] = f.downbeats;
-    J["downbeat_confidence"] = f.downbeat_confidence;
     J["bars"] = f.bar_index;
     J["phrases"] = f.phrase_index;
     // Можно добавить размер onset: J["onset_length"] = f.onset.size();
 
     string json_str = J.dump();
-    if ((int)json_str.size() >= max_len) return -1;
+    printf("JSON length = %zu, max_len = %d\n", json_str.size(), max_len);
+    if ((int)json_str.size() >= max_len) {
+        printf("JSON too big, returning -1\n");
+        return -1;
+    }
     memcpy(out_json_buffer, json_str.c_str(), json_str.size()+1);
     return (int)json_str.size();
 }

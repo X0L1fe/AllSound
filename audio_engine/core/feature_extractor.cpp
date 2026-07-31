@@ -6,7 +6,6 @@
 #include "dsp/tempo/bpm.h"
 #include "dsp/beat/beat.h"
 #include <audio_features.h>
-#include "dsp/structure/downbeat.h"
 #include "dsp/rhythm/kick/kick.h"
 
 
@@ -66,22 +65,30 @@ AudioFeatures FeatureExtractor::extract(const AudioBuffer& buffer) {
         aligned.push_back(best);
     }
 
-f.beats = aligned;
+    // --- CLEAN BEATS ---
+    vector<float> clean;
 
-    f.downbeats = detect_downbeats(
-        f.beats,
-        f.onset,
-        buffer.sampleRate,
-        512
-    );
-    
-    f.bar_index = detect_bars(f.downbeats);
-        f.phrase_index = detect_phrases(
-        f.downbeats,
-        f.onset,
-        buffer.sampleRate,
-        512
-    );
+    float expected = 60.0f / f.bpm;
+
+    for (size_t i = 1; i < aligned.size(); i++) {
+        float diff = aligned[i] - aligned[i - 1];
+
+        // фильтр по допустимому интервалу
+        if (diff > expected * 0.6f && diff < expected * 1.4f) {
+            clean.push_back(aligned[i]);
+        }
+    }
+
+    // восстановим первый бит
+    if (!aligned.empty())
+        clean.insert(clean.begin(), aligned[0]);
+
+    f.beats = clean;
+
+    // ML будет делать это на backend
+    f.downbeats.clear();
+    f.bar_index.clear();
+    f.phrase_index.clear();
 
     return f;
 }

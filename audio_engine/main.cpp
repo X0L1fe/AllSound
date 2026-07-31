@@ -19,15 +19,15 @@ int main() {
     //cout << filesystem::current_path() << endl;
 
     //av_log_set_level(AV_LOG_DEBUG);
-    string file = "test A.mp3";
+    string file = "01. BROHM, Mingue, Marco Nobel - Mugshot.flac";
 
     if (!filesystem::exists(file)) {
         cout << "File not found: " << file << endl;
         return 1;
     }
 
-    char json_buf[10000];
-    int len = get_features(file.c_str(), json_buf, 10000);
+    char json_buf[20000];
+    int len = get_features(file.c_str(), json_buf, 20000);
     cout << len;
     if (len > 0) {
         cout << "Features JSON:\n" << json_buf << endl;

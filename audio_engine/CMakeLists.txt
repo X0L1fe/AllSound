@@ -22,7 +22,7 @@ include_directories(${FFMPEG_DIR}/include)
 link_directories(${FFMPEG_DIR}/lib)
 
 # === библиотека ===
-add_library(audio_engine STATIC
+add_library(audio_engine SHARED
     ${CORE_SOURCES}
     ${DSP_SOURCES}
     ${DECODER_SOURCES}

@@ -1,0 +1,24 @@
+{
+  "track_id": "test1",
+  "path": "test C.mp3",
+  "title": "Test",
+  "artist": "Test Artist",
+  "album": null,
+  "duration": 215.24897959183673,
+  "analysis": {
+    "bpm": 129.0,
+    "key": "C",
+    "energy": 0.4551785886287689,
+    "mood": [
+      "energetic"
+    ],
+    "genre": [
+      "pop"
+    ],
+    "intro_duration": 5.0,
+    "outro_duration": 5.0,
+    "vocal": true,
+    "instrumental": false,
+    "language": "unknown"
+  }
+}

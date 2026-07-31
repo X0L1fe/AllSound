@@ -75,11 +75,6 @@ audio_engine/
 │   │   ├── bpm.cpp
 │   │   ├── bpm.h
 │   │
-│   ├── structure/         # новый модуль для тактовой структуры
-│   │   ├── downbeat.cpp
-│   │   ├── downbeat.h
-│   │   └── phrase.cpp      # (опционально, фразовая детекция)
-│   │
 │   ├─── audio_buffer.h
 │   ├─── energy.h
 │   └─── silence.h

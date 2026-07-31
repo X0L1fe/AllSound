@@ -1,7 +1,7 @@
 import threading
 import queue
 import logging
-from app.analyzer import analyze_track
+from app.services.analysis_service import analyze
 
 class AnalysisQueue:
     """
@@ -32,7 +32,7 @@ class AnalysisQueue:
                 if track_data is None:
                     break  # выход по sentinel (если потребуется)
                 self.logger.info(f"Начало анализа трека: {track_data.get('track_id')}")
-                analyze_track(track_data)
+                analyze(track_data)
                 self.logger.info(f"Анализ завершён для трека: {track_data.get('track_id')}")
             except Exception as e:
                 self.logger.error(f"Ошибка при анализе трека: {e}")
