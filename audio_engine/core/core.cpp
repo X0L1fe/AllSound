@@ -68,12 +68,45 @@ EXPORT int get_features(const char* file_path, char* out_json_buffer, int max_le
     J["period"] = f.period;
     J["beats"] = f.beats;
 
+    // --- Расширенные признаки ---
+    J["beat_onset_strength"] = f.beat_onset_strength;
+    J["beat_energy_strength"] = f.beat_energy_strength;
+    J["beat_onset_mean"] = f.beat_onset_mean;
+    J["beat_onset_std"] = f.beat_onset_std;
+    J["beat_energy_mean"] = f.beat_energy_mean;
+    J["beat_energy_std"] = f.beat_energy_std;
+    J["ibi_mean"] = f.ibi_mean;
+    J["ibi_std"] = f.ibi_std;
+    J["spectral_flux_mean"] = f.spectral_flux_mean;
+    J["spectral_flux_std"] = f.spectral_flux_std;
+    J["zero_crossing_rate"] = f.zero_crossing_rate;
+    J["onset_energy_corr"] = f.onset_energy_corr;
+    J["spectral_centroid_mean"] = f.spectral_centroid_mean;
+    J["spectral_centroid_std"] = f.spectral_centroid_std;
+    J["spectral_bandwidth_mean"] = f.spectral_bandwidth_mean;
+    J["spectral_bandwidth_std"] = f.spectral_bandwidth_std;
+    J["spectral_rolloff_mean"] = f.spectral_rolloff_mean;
+    J["spectral_rolloff_std"] = f.spectral_rolloff_std;
+    J["spectral_flatness_mean"] = f.spectral_flatness_mean;
+    J["spectral_flatness_std"] = f.spectral_flatness_std;
+
+    // --- Сегментные признаки ---
+    J["energy_curve_segment_means"] = f.energy_curve_segment_means;
+    J["onset_curve_segment_means"] = f.onset_curve_segment_means;
+    J["beat_onset_strength_segment_means"] = f.beat_onset_strength_segment_means;
+    J["beat_energy_strength_segment_means"] = f.beat_energy_strength_segment_means;
+    J["spectral_flux_segment_means"] = f.spectral_flux_segment_means;
 
     // --- ML FEATURES ---
     auto onset_resampled = resample_fixed(f.onset, 512);
     auto onset_q = quantize(onset_resampled);
 
     J["onset"] = onset_q;
+
+    // energy curve
+    auto energy_resampled = resample_fixed(f.energy_curve, 512);
+    auto energy_q = quantize(energy_resampled);
+    J["energy_curve"] = energy_q;
 
     // пустые
     J["downbeats"] = f.downbeats;

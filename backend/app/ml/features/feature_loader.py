@@ -1,5 +1,4 @@
 import numpy as np
-import subprocess
 import ctypes
 import json
 import os
@@ -25,9 +24,9 @@ def load_raw_from_cpp(file_path: str) -> dict:
     """
     Вызывает audio_engine.dll и возвращает сырые признаки в виде словаря.
     """
-    buffer_size = 20000  # при необходимости увеличишь
+    buffer_size = 40000  # при необходимости увеличишь
     buffer = ctypes.create_string_buffer(buffer_size)
-    
+
     result = lib.get_features(
         file_path.encode("utf-8"),
         buffer,
@@ -38,7 +37,7 @@ def load_raw_from_cpp(file_path: str) -> dict:
         raise RuntimeError("audio_engine failed")
 
     json_str = buffer.value.decode('utf-8')
-    
+
     return json.loads(json_str)
 
 # --- 2. Функция извлечения ML-признаков ---
@@ -53,7 +52,9 @@ def extract_ml_features(data: dict) -> dict:
     onset_max = float(np.max(onset))
 
     # --- ENERGY CURVE ---
-    energy_curve = onset  # пока так (у тебя energy = onset)
+    # energy_curve comes as quantized uint8 array (0-255), need to dequantize to float [0,1]
+    energy_curve_q = np.array(data["energy_curve"], dtype=np.float32)
+    energy_curve = energy_curve_q / 255.0
 
     energy_mean = float(np.mean(energy_curve))
     energy_std = float(np.std(energy_curve))

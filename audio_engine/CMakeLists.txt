@@ -9,7 +9,7 @@ file(GLOB_RECURSE CORE_SOURCES core/*.cpp)
 
 
 # === FFmpeg путь ===
-set(FFMPEG_DIR "D:/ffmpeg")
+set(FFMPEG_DIR "C:/ProgramsRX/ffmpeg")
 
 include_directories(${FFMPEG_DIR}/include)
 

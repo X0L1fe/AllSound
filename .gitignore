@@ -1,4 +1,7 @@
 .venv
+.claude
 __pycache__
 build
 dataset
+CLAUDE.md
+graphify-out
