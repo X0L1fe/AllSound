@@ -12,19 +12,18 @@
 using json = nlohmann::json;
 using namespace std;
 
-extern "C" {
-
 // --- RESAMPLE TO FIXED SIZE ---
 vector<float> resample_fixed(const vector<float>& v, int target_size) {
     vector<float> out(target_size);
 
-    if (v.empty()) return out;
+    if (v.empty() || target_size <= 0) return out;
+    if (target_size == 1) { out[0] = v.front(); return out; }
 
     float scale = (float)(v.size() - 1) / (target_size - 1);
 
     for (int i = 0; i < target_size; i++) {
         float pos = i * scale;
-        int left = (int)pos;
+        int left = min((int)pos, (int)v.size() - 1);
         int right = min(left + 1, (int)v.size() - 1);
         float frac = pos - left;
 
@@ -50,19 +49,30 @@ vector<uint8_t> quantize(const vector<float>& v) {
 // get_features в JSON (все данные DSP )
 // out_json_buffer - указатель на буфер для JSON, max_len - размер буфера
 // Возвращает фактическую длину JSON (или -1 при ошибке)
-EXPORT int get_features(const char* file_path, char* out_json_buffer, int max_len) {
-    printf("get_features: decoding %s\n", file_path);
-    AudioBuffer buffer = AudioDecoder::decode(file_path);
-    printf("Decoded %zu samples, sampleRate=%d\n", buffer.samples.size(), buffer.sampleRate);
-
-    printf("Extracting features...\n");
-    AudioFeatures f = FeatureExtractor::extract(buffer);
-
-    printf("Extraction done. bpm=%f, energy=%f, period=%d\n", f.bpm, f.energy, f.period);
+extern "C" EXPORT int get_features(const char* file_path, char* out_json_buffer, int max_len) {
+    if (!file_path || !out_json_buffer || max_len <= 0) return -1;
+    try {
+        printf("get_features: file=%s\n", file_path);
+        AudioBuffer buffer = AudioDecoder::decode(file_path);
+        printf("decode done: samples=%zu, sr=%d\n", buffer.samples.size(), buffer.sampleRate);
+        if (buffer.samples.empty()) return -1;
+        AudioFeatures f = FeatureExtractor::extract(buffer);
+        printf("extract done: bpm=%.1f, beats=%zu\n", f.bpm, f.beats.size());
 
     // JSON
-    printf("Creating JSON...\n");
     json J;
+    J["schema_version"] = 2;
+    J["mfcc_mean"] = f.mfcc_mean;
+    J["chroma"] = f.chroma;
+    J["band_energy"] = f.band_energy;
+    J["tempo_confidence"] = f.tempo_confidence;
+    J["duration_seconds"] = f.duration_seconds;
+    J["rms_dynamic_range"] = f.rms_dynamic_range;
+    J["bar_phase_confidence"] = f.bar_phase_confidence;
+    J["tempo_candidates"] = f.tempo_candidates;
+    J["local_tempo_times"] = f.local_tempo_times;
+    J["local_tempos"] = f.local_tempos;
+    J["local_tempo_confidence"] = f.local_tempo_confidence;
     J["bpm"] = f.bpm;
     J["energy"] = f.energy;
     J["period"] = f.period;
@@ -90,12 +100,13 @@ EXPORT int get_features(const char* file_path, char* out_json_buffer, int max_le
     J["spectral_flatness_mean"] = f.spectral_flatness_mean;
     J["spectral_flatness_std"] = f.spectral_flatness_std;
 
+    // TODO: Пока что закоментить тк избыточные данные
     // --- Сегментные признаки ---
-    J["energy_curve_segment_means"] = f.energy_curve_segment_means;
-    J["onset_curve_segment_means"] = f.onset_curve_segment_means;
-    J["beat_onset_strength_segment_means"] = f.beat_onset_strength_segment_means;
-    J["beat_energy_strength_segment_means"] = f.beat_energy_strength_segment_means;
-    J["spectral_flux_segment_means"] = f.spectral_flux_segment_means;
+    // J["energy_curve_segment_means"] = f.energy_curve_segment_means;
+    // J["onset_curve_segment_means"] = f.onset_curve_segment_means;
+    // J["beat_onset_strength_segment_means"] = f.beat_onset_strength_segment_means;
+    // J["beat_energy_strength_segment_means"] = f.beat_energy_strength_segment_means;
+    // J["spectral_flux_segment_means"] = f.spectral_flux_segment_means;
 
     // --- ML FEATURES ---
     auto onset_resampled = resample_fixed(f.onset, 512);
@@ -105,6 +116,10 @@ EXPORT int get_features(const char* file_path, char* out_json_buffer, int max_le
 
     // energy curve
     auto energy_resampled = resample_fixed(f.energy_curve, 512);
+    float energy_scale = 0;
+    for (float v : f.energy_curve) energy_scale = max(energy_scale, v);
+    if (energy_scale > 0) for (float& v : energy_resampled) v /= energy_scale;
+    J["energy_curve_scale"] = energy_scale;
     auto energy_q = quantize(energy_resampled);
     J["energy_curve"] = energy_q;
 
@@ -115,13 +130,10 @@ EXPORT int get_features(const char* file_path, char* out_json_buffer, int max_le
     // Можно добавить размер onset: J["onset_length"] = f.onset.size();
 
     string json_str = J.dump();
-    printf("JSON length = %zu, max_len = %d\n", json_str.size(), max_len);
     if ((int)json_str.size() >= max_len) {
-        printf("JSON too big, returning -1\n");
         return -1;
     }
     memcpy(out_json_buffer, json_str.c_str(), json_str.size()+1);
     return (int)json_str.size();
-}
-
+    } catch (...) { return -1; }
 }

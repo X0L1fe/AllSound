@@ -8,8 +8,23 @@
 #include <audio_features.h>
 #include "dsp/rhythm/kick/kick.h"
 #include "dsp/fft.h"
+#include "dsp/spectral_analysis.h"
+#include "dsp/tempo/tempo_estimate.h"
 #include <numeric>
 #include <cmath>
+#include <algorithm>
+
+// Вспомогательная функция для санитизации float значений (замена NaN/Inf на 0)
+inline float sanitize(float v) {
+    return std::isfinite(v) ? v : 0.0f;
+}
+
+// Санитизация вектора float (in-place)
+inline void sanitize_vector(std::vector<float>& vec) {
+    for (float& v : vec) {
+        if (!std::isfinite(v)) v = 0.0f;
+    }
+}
 
 
 AudioFeatures FeatureExtractor::extract(const AudioBuffer& buffer) {
@@ -18,15 +33,42 @@ AudioFeatures FeatureExtractor::extract(const AudioBuffer& buffer) {
     //printf("Start extract\n");
 
     f.energy = compute_energy(buffer);
+    if (buffer.sampleRate > 0) f.duration_seconds = float(double(buffer.samples.size()) / buffer.sampleRate);
     //printf("Energy done\n");
 
-    f.energy_curve = compute_short_time_energy(buffer);
+    f.energy_curve = compute_short_time_energy(buffer, 2048);
+    if (!f.energy_curve.empty()) {
+        auto sorted = f.energy_curve;
+        std::sort(sorted.begin(), sorted.end());
+        f.rms_dynamic_range = sorted[size_t(0.95 * (sorted.size()-1))] -
+                              sorted[size_t(0.05 * (sorted.size()-1))];
+    }
     //printf("Energy curve done\n");
 
-    f.onset = compute_onset_envelope(buffer);
+    auto spectrum = analyze_spectrum(buffer);
+    f.onset = spectrum.onset;
+    f.energy_curve.resize(f.onset.size());
+    f.mfcc_mean = spectrum.mfcc_mean;
+    f.chroma = spectrum.chroma;
+    f.band_energy = spectrum.band_energy;
     //printf("Onset done\n");
     
-    f.bpm = detect_bpm(f.onset, buffer.sampleRate, 512);
+    auto tempo = estimate_tempo(f.onset, buffer.sampleRate, 512);
+    f.bpm = tempo.bpm;
+    f.tempo_confidence = tempo.confidence;
+    f.tempo_candidates = tempo.candidates;
+    // Eight-second windows, four-second stride.
+    if (buffer.sampleRate > 0) {
+        size_t window = size_t(8.0 * buffer.sampleRate / 512);
+        size_t stride = std::max<size_t>(1, window / 2);
+        for (size_t i = 0; i + window <= f.onset.size(); i += stride) {
+            std::vector<float> part(f.onset.begin() + i, f.onset.begin() + i + window);
+            auto local = estimate_tempo(part, buffer.sampleRate, 512);
+            f.local_tempo_times.push_back(float((i + window / 2) * 512.0 / buffer.sampleRate));
+            f.local_tempos.push_back(local.bpm);
+            f.local_tempo_confidence.push_back(local.confidence);
+        }
+    }
     //printf("BPM done\n");
 
     f.period = autocorrelation(f.onset);
@@ -49,9 +91,33 @@ AudioFeatures FeatureExtractor::extract(const AudioBuffer& buffer) {
         buffer.sampleRate,
         512
     );
+    if (!grid.empty() && f.bpm > 0) {
+        float t = grid.front();
+        grid.clear();
+        while (t * buffer.sampleRate / 512 < f.onset.size()) {
+            grid.push_back(t);
+            float bpm = f.bpm;
+            if (!f.local_tempos.empty()) {
+                size_t nearest = 0;
+                for (size_t j = 1; j < f.local_tempos.size(); ++j)
+                    if (fabs(f.local_tempo_times[j] - t) < fabs(f.local_tempo_times[nearest] - t)) nearest = j;
+                float local = f.local_tempos[nearest];
+                if (f.local_tempo_confidence[nearest] >= 0.5f && local >= 0.8f * f.bpm && local <= 1.25f * f.bpm)
+                    bpm = local;
+            }
+            t += 60.0f / bpm;
+        }
+    }
 
     // --- KICKS ---
-    auto kicks = detect_kicks(buffer);
+    vector<float> kicks;
+    float bass_peak = 0;
+    for (float v : spectrum.bass_onset) bass_peak = max(bass_peak, v);
+    for (size_t i = 1; i + 1 < spectrum.bass_onset.size(); ++i) {
+        float v = spectrum.bass_onset[i];
+        if (v > 0.3f * bass_peak && v > spectrum.bass_onset[i-1] && v >= spectrum.bass_onset[i+1])
+            kicks.push_back(float(i * 512) / buffer.sampleRate);
+    }
 
     // --- ALIGN (snap grid → kicks) ---
     vector<float> aligned;
@@ -74,22 +140,48 @@ AudioFeatures FeatureExtractor::extract(const AudioBuffer& buffer) {
     // --- CLEAN BEATS ---
     vector<float> clean;
 
-    float expected = 60.0f / f.bpm;
+    float expected = f.bpm > 0 ? 60.0f / f.bpm : 0;
 
-    for (size_t i = 1; i < aligned.size(); i++) {
-        float diff = aligned[i] - aligned[i - 1];
+    if (!aligned.empty()) {
+        clean.push_back(aligned[0]);
+        float last_accepted = aligned[0];
 
-        // фильтр по допустимому интервалу
-        if (diff > expected * 0.6f && diff < expected * 1.4f) {
-            clean.push_back(aligned[i]);
+        for (size_t i = 1; i < aligned.size(); i++) {
+            float diff = aligned[i] - last_accepted;
+
+            // фильтр по допустимому интервалу (от последней принятой точки)
+            if (diff > expected * 0.6f && diff < expected * 1.4f) {
+                clean.push_back(aligned[i]);
+                last_accepted = aligned[i];
+            }
         }
     }
 
-    // восстановим первый бит
-    if (!aligned.empty())
-        clean.insert(clean.begin(), aligned[0]);
-
     f.beats = clean;
+
+    // Estimate bar phase under a four-beat meter assumption.
+    if (f.beats.size() >= 16) {
+        float accent[4] = {};
+        int counts[4] = {};
+        for (size_t i = 0; i < f.beats.size(); ++i) {
+            size_t frame = size_t(std::round(f.beats[i] * buffer.sampleRate / 512));
+            if (frame < spectrum.bass_onset.size()) {
+                accent[i % 4] += spectrum.bass_onset[frame];
+                ++counts[i % 4];
+            }
+        }
+        for (int j = 0; j < 4; ++j) if (counts[j]) accent[j] /= counts[j];
+        int best = int(std::max_element(accent, accent + 4) - accent);
+        float other = 0;
+        for (int j = 0; j < 4; ++j) if (j != best) other = std::max(other, accent[j]);
+        if (accent[best] > 0 && accent[best] > 1.35f * other) {
+            f.bar_phase_confidence = 1.0f - other / accent[best];
+            for (size_t i = best; i < f.beats.size(); i += 4) {
+                f.downbeats.push_back(f.beats[i]);
+                f.bar_index.push_back(int(f.bar_index.size()));
+            }
+        }
+    }
 
     // --- Расчет расширенных признаков для ML ---
     const int hop = 512;
@@ -178,17 +270,12 @@ AudioFeatures FeatureExtractor::extract(const AudioBuffer& buffer) {
         f.ibi_std = std::sqrt(sq_sum / ibi.size() - f.ibi_mean * f.ibi_mean);
     }
 
-    // Спектральный поток (разность соседних значений energy_curve)
-    if (f.energy_curve.size() >= 2) {
-        std::vector<float> flux;
-        flux.reserve(f.energy_curve.size() - 1);
-        for (size_t i = 0; i + 1 < f.energy_curve.size(); ++i) {
-            flux.push_back(std::abs(f.energy_curve[i + 1] - f.energy_curve[i]));
-        }
-        float sum = std::accumulate(flux.begin(), flux.end(), 0.0f);
-        f.spectral_flux_mean = sum / flux.size();
-        float sq_sum = std::inner_product(flux.begin(), flux.end(), flux.begin(), 0.0f);
-        f.spectral_flux_std = std::sqrt(sq_sum / flux.size() - f.spectral_flux_mean * f.spectral_flux_mean);
+    if (!spectrum.flux.empty()) {
+        double sum = 0, sq = 0;
+        for (float v : spectrum.flux) { sum += v; sq += double(v) * v; }
+        double mean = sum / spectrum.flux.size();
+        f.spectral_flux_mean = float(mean);
+        f.spectral_flux_std = float(sqrt(max(0.0, sq / spectrum.flux.size() - mean * mean)));
     }
 
     // Нулевой перепад rate (zero crossing rate) из сырых сэмплов
@@ -226,135 +313,54 @@ AudioFeatures FeatureExtractor::extract(const AudioBuffer& buffer) {
         }
     }
 
-    // --- Спектральные признаки (центр спектра, ширина, срезанный порог, плоскость) ---
-    const int fft_size = 1024;
-    const int hop_size = 512;
-    const size_t num_frames = (buffer.samples.size() >= fft_size) ?
-                              (buffer.samples.size() - fft_size) / hop_size + 1 : 0;
+    f.spectral_centroid_mean = sanitize(spectrum.centroid_mean);
+    f.spectral_centroid_std = sanitize(spectrum.centroid_std);
+    f.spectral_bandwidth_mean = sanitize(spectrum.bandwidth_mean);
+    f.spectral_bandwidth_std = sanitize(spectrum.bandwidth_std);
+    f.spectral_rolloff_mean = sanitize(spectrum.rolloff_mean);
+    f.spectral_rolloff_std = sanitize(spectrum.rolloff_std);
+    f.spectral_flatness_mean = sanitize(spectrum.flatness_mean);
+    f.spectral_flatness_std = sanitize(spectrum.flatness_std);
 
-    // Предвычислим частоты для бинов [0, fft_size/2]
-    std::vector<float> freq_bins;
-    freq_bins.reserve(fft_size/2 + 1);
-    for (int k = 0; k <= fft_size/2; ++k) {
-        freq_bins.push_back(static_cast<float>(k) * static_cast<float>(sampleRate) / static_cast<float>(fft_size));
-    }
+    // Sanitize all computed scalar features
+    f.energy = sanitize(f.energy);
+    f.duration_seconds = sanitize(f.duration_seconds);
+    f.rms_dynamic_range = sanitize(f.rms_dynamic_range);
+    f.bpm = sanitize(f.bpm);
+    f.tempo_confidence = sanitize(f.tempo_confidence);
+    f.period = f.period; // int, no sanitize needed
+    f.bar_phase_confidence = sanitize(f.bar_phase_confidence);
+    f.beat_onset_mean = sanitize(f.beat_onset_mean);
+    f.beat_onset_std = sanitize(f.beat_onset_std);
+    f.beat_energy_mean = sanitize(f.beat_energy_mean);
+    f.beat_energy_std = sanitize(f.beat_energy_std);
+    f.ibi_mean = sanitize(f.ibi_mean);
+    f.ibi_std = sanitize(f.ibi_std);
+    f.spectral_flux_mean = sanitize(f.spectral_flux_mean);
+    f.spectral_flux_std = sanitize(f.spectral_flux_std);
+    f.zero_crossing_rate = sanitize(f.zero_crossing_rate);
+    f.onset_energy_corr = sanitize(f.onset_energy_corr);
 
-    // Накопители для среднего и стандартного отклонения
-    double sum_centroid = 0.0, sum_centroid_sq = 0.0;
-    double sum_bandwidth = 0.0, sum_bandwidth_sq = 0.0;
-    double sum_rolloff = 0.0, sum_rolloff_sq = 0.0;
-    double sum_flatness = 0.0, sum_flatness_sq = 0.0;
-    size_t valid_frames = 0;
-
-    // Окно Ханна
-    std::vector<float> hann_window(fft_size);
-    for (int i = 0; i < fft_size; ++i) {
-        hann_window[i] = 0.5f * (1.0f - cos(2.0f * M_PI * i / (fft_size - 1)));
-    }
-
-    for (size_t frame_idx = 0; frame_idx < num_frames; ++frame_idx) {
-        size_t start = frame_idx * hop_size;
-        // Извлекаем фрейм и применяем окно
-        std::vector<std::complex<double>> fft_data(fft_size);
-        for (int i = 0; i < fft_size; ++i) {
-            float sample = buffer.samples[start + i];
-            fft_data[i] = std::complex<double>(sample * hann_window[i], 0.0);
-        }
-
-        // Выполняем FFT
-        audio_engine::fft(fft_data);
-
-        // Вычисляем амплитудный спектр (только положительные частоты)
-        std::vector<float> magnitude;
-        magnitude.reserve(fft_size/2 + 1);
-        float sum_mag = 0.0f;
-        float sum_mag_log = 0.0f; // для плоскости
-        for (int k = 0; k <= fft_size/2; ++k) {
-            float mag = std::abs(fft_data[k]);
-            magnitude.push_back(mag);
-            sum_mag += mag;
-            if (mag > 1e-10f) { // избегаем log(0)
-                sum_mag_log += log(mag);
-            } else {
-                sum_mag_log += log(1e-10f);
-            }
-        }
-
-        if (sum_mag > 0.0f) {
-            // Спектральный centroid
-            float centroid = 0.0f;
-            for (int k = 0; k <= fft_size/2; ++k) {
-                centroid += magnitude[k] * freq_bins[k];
-            }
-            centroid /= sum_mag;
-
-            // Спектральная ширина
-            float bandwidth = 0.0f;
-            for (int k = 0; k <= fft_size/2; ++k) {
-                float diff = freq_bins[k] - centroid;
-                bandwidth += magnitude[k] * diff * diff;
-            }
-            bandwidth = std::sqrt(bandwidth / sum_mag);
-
-            // Спектральный rolloff (85%)
-            float cumulative = 0.0f;
-            float rolloff_freq = 0.0f;
-            const float threshold = 0.85f * sum_mag;
-            for (int k = 0; k <= fft_size/2; ++k) {
-                cumulative += magnitude[k];
-                if (cumulative >= threshold) {
-                    rolloff_freq = freq_bins[k];
-                    break;
-                }
-            }
-
-            // Спектральная плоскость
-            float geometric_mean = exp(sum_mag_log / (fft_size/2 + 1));
-            float arithmetic_mean = sum_mag / (fft_size/2 + 1);
-            float flatness = geometric_mean / arithmetic_mean;
-
-            // Накопление
-            sum_centroid += centroid;
-            sum_centroid_sq += centroid * centroid;
-            sum_bandwidth += bandwidth;
-            sum_bandwidth_sq += bandwidth * bandwidth;
-            sum_rolloff += rolloff_freq;
-            sum_rolloff_sq += rolloff_freq * rolloff_freq;
-            sum_flatness += flatness;
-            sum_flatness_sq += flatness * flatness;
-            ++valid_frames;
-        }
-    }
-
-    if (valid_frames > 0) {
-        f.spectral_centroid_mean = static_cast<float>(sum_centroid / valid_frames);
-        f.spectral_centroid_std = static_cast<float>(std::sqrt(sum_centroid_sq / valid_frames -
-                                                              (sum_centroid / valid_frames) * (sum_centroid / valid_frames)));
-        f.spectral_bandwidth_mean = static_cast<float>(sum_bandwidth / valid_frames);
-        f.spectral_bandwidth_std = static_cast<float>(std::sqrt(sum_bandwidth_sq / valid_frames -
-                                                                (sum_bandwidth / valid_frames) * (sum_bandwidth / valid_frames)));
-        f.spectral_rolloff_mean = static_cast<float>(sum_rolloff / valid_frames);
-        f.spectral_rolloff_std = static_cast<float>(std::sqrt(sum_rolloff_sq / valid_frames -
-                                                              (sum_rolloff / valid_frames) * (sum_rolloff / valid_frames)));
-        f.spectral_flatness_mean = static_cast<float>(sum_flatness / valid_frames);
-        f.spectral_flatness_std = static_cast<float>(std::sqrt(sum_flatness_sq / valid_frames -
-                                                               (sum_flatness / valid_frames) * (sum_flatness / valid_frames)));
-    } else {
-        // Если нет валидных фреймов, оставляем нули
-        f.spectral_centroid_mean = 0;
-        f.spectral_centroid_std = 0;
-        f.spectral_bandwidth_mean = 0;
-        f.spectral_bandwidth_std = 0;
-        f.spectral_rolloff_mean = 0;
-        f.spectral_rolloff_std = 0;
-        f.spectral_flatness_mean = 0;
-        f.spectral_flatness_std = 0;
-    }
-
-    // ML будет делать это на backend
-    f.downbeats.clear();
-    f.bar_index.clear();
-    f.phrase_index.clear();
+    // Sanitize all vector features
+    sanitize_vector(f.mfcc_mean);
+    sanitize_vector(f.chroma);
+    sanitize_vector(f.band_energy);
+    sanitize_vector(f.tempo_candidates);
+    sanitize_vector(f.local_tempo_times);
+    sanitize_vector(f.local_tempos);
+    sanitize_vector(f.local_tempo_confidence);
+    sanitize_vector(f.energy_curve);
+    sanitize_vector(f.onset);
+    sanitize_vector(f.beats);
+    sanitize_vector(f.downbeats);
+    sanitize_vector(f.downbeat_confidence);
+    sanitize_vector(f.beat_onset_strength);
+    sanitize_vector(f.beat_energy_strength);
+    sanitize_vector(f.energy_curve_segment_means);
+    sanitize_vector(f.onset_curve_segment_means);
+    sanitize_vector(f.beat_onset_strength_segment_means);
+    sanitize_vector(f.beat_energy_strength_segment_means);
+    sanitize_vector(f.spectral_flux_segment_means);
 
     return f;
 }

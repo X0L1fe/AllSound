@@ -10,7 +10,7 @@
 
 namespace audio_engine {
     // Radix-2 FFT, length must be power of two
-    void fft(std::vector<std::complex<double>>& data) {
+    inline void fft(std::vector<std::complex<double>>& data) {
         const size_t n = data.size();
         if (n <= 1) return;
 

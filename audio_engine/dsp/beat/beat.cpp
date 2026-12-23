@@ -8,6 +8,7 @@ vector<int> detect_peaks(const vector<float>& onset) {
     vector<int> peaks;
 
     const int window = 3;
+    if (onset.size() <= 2 * window) return peaks;
 
     for (size_t i = window; i < onset.size() - window; i++) {
 
@@ -36,7 +37,7 @@ float estimate_phase(
     int sampleRate,
     int hop
 ) {
-    if (peaks.empty()) return 0;
+    if (peaks.empty() || !std::isfinite(bpm) || bpm <= 0 || sampleRate <= 0 || hop <= 0) return 0;
 
     float beatInterval = (60.0f / bpm) * sampleRate / hop;
 
@@ -50,6 +51,7 @@ float estimate_phase(
 
         for (int p : peaks) {
             float dist = fmod((float)p - offset, beatInterval);
+            if (dist < 0) dist += beatInterval;
             dist = min(dist, beatInterval - dist);
 
             score += exp(-dist * dist / 10.0f);
@@ -72,6 +74,7 @@ vector<float> build_beat_grid(
     int hop
 ) {
     vector<float> beats;
+    if (!std::isfinite(bpm) || bpm <= 0 || sampleRate <= 0 || hop <= 0) return beats;
 
     float beatInterval = (60.0f / bpm) * sampleRate / hop;
 

@@ -3,6 +3,11 @@
 using namespace std;
 
 struct AudioFeatures {
+    vector<float> mfcc_mean, chroma, band_energy;
+    float tempo_confidence = 0;
+    float duration_seconds = 0, rms_dynamic_range = 0, bar_phase_confidence = 0;
+    vector<float> tempo_candidates;
+    vector<float> local_tempo_times, local_tempos, local_tempo_confidence;
     float bpm = 0;
     float energy = 0;
     vector<float> energy_curve;

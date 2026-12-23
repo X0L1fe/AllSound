@@ -2,12 +2,11 @@
 #include <vector>
 #include <cmath>
 
-std::vector<float> compute_short_time_energy(const AudioBuffer& buffer) {
-    const int frame = 1024;
+std::vector<float> compute_short_time_energy(const AudioBuffer& buffer, int frame) {
     const int hop = 512;
     std::vector<float> energies;
 
-    if (buffer.samples.size() < static_cast<size_t>(frame)) {
+    if (frame <= 0 || buffer.samples.size() < static_cast<size_t>(frame)) {
         return energies;
     }
 
